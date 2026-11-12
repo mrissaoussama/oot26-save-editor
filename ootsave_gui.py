@@ -16,6 +16,7 @@ import ootrefs
 import ootstats
 import ootdrops
 import ootdialog
+import zlib
 
 APP_NAME = 'OoT26 Save Editor'
 APP_VERSION = '1.0.0'
@@ -49,12 +50,17 @@ def drops_intro():
 def dialogue_intro():
     if not ootdialog.available(): return 'Romfs folder not set. Use "Set romfs folder…" above.'
     return ('Every line a character says, read from the game files when you open it (message files load per language).\n\n'
-            'Show: Characters = named characters (e.g. Saria); Flows = one event flow or cutscene by file name.\n'
-            'Language: the text language. Message ids: show the message label next to each line.\n\n'
+            'Show: Characters = everyone with lines, named from the game\'s own name table; people the game gives no name\n'
+            '  are listed by race and id (e.g. Kokiri #006). Event flows = the game\'s script files: one per character,\n'
+            '  cutscene or event, each with the talk lines, checks and flag changes it runs. Only flows with lines are listed.\n'
+            'Language: the text language. Message ids: show the message label next to each line. Colors: color speakers,\n'
+            '  lines, answers, checks and actions.\n\n'
             'Each ENTRY is one way the conversation starts ("when"). Indented "if" lines are the checks the game makes\n'
             'before a line, "if Link answers" follows a choice, "random pick" lines are chosen at random,\n'
-            'and "> sets ..." lines are the flags the conversation changes. Double-click a flag to open it in\n'
-            'Triggers & events. LINES NOT IN THE FLOW are said by game code (near Link, songs, masks, attacks).')
+            'and "> sets ..." lines are the flags the conversation changes. "> goes to part X" continues with ENTRY X\n'
+            '(shared by several entries, so listed once). Blue underlined names are links: double-click to jump, Back returns.\n'
+            'Double-click a flag to open it in Triggers & events. LINES NOT IN THE FLOW are said by game code\n'
+            '(near Link, songs, masks, attacks).')
 
 
 def data_info():
@@ -666,7 +672,8 @@ class Explorer(ttk.Frame):
         return 'break'
 
 class DialoguePane(Explorer):
-    """Explorer over ootdialog: language picker, message ids, romfs folder picker; flags open in Triggers & events."""
+    """Explorer over ootdialog: language picker, message ids, colors, romfs folder picker.
+    Flags open in Triggers & events; parts, other flows and speakers open here."""
     def __init__(self, master, app):
         super().__init__(master, app, src=ootdialog, kind='Characters', raw_text='Message ids', intro=dialogue_intro)
         for w in self.buildbar.winfo_children(): w.destroy()
@@ -679,7 +686,25 @@ class DialoguePane(Explorer):
         self.langbox = ttk.Combobox(bar, textvariable=self.lang, state='readonly', width=22)
         self.langbox.pack(side='left', before=chk)
         self.langbox.bind('<<ComboboxSelected>>', lambda e: self.history and self.show(self.history[-1], push=False))
+        self.color = tk.BooleanVar(value=True)
+        ttk.Checkbutton(bar, text='Colors', variable=self.color,
+                        command=lambda: self.history and self.show(self.history[-1], push=False)).pack(side='left', after=chk)
+        t = self.txt
+        t.tag_configure('entry', font=('Consolas', 9, 'bold'), foreground='#1d4f91')
+        t.tag_configure('quote', foreground='#1f5f2a')
+        t.tag_configure('label', foreground='#888')
+        t.tag_configure('cond', foreground='#7a3e00')
+        t.tag_configure('answer', foreground='#a0307a')
+        t.tag_configure('act', foreground='#5a6470')
+        t.tag_configure('when', foreground='#6a3fa0')
+        t.tag_configure('link', foreground='#1a5fd0', underline=True)
+        for k, c in enumerate(self.SPEAKER_COLORS): t.tag_configure('who%d' % k, foreground=c, font=('Consolas', 9, 'bold'))
+        t.tag_raise('found'); t.tag_raise('found_cur')
         self.fill_langs()
+
+    SPEAKER_COLORS = ('#b03030', '#2060b0', '#8a5a00', '#007a7a', '#7a3fb0', '#c0501a', '#3a7a20', '#b0306a', '#40508a', '#6a6a00')
+    SPEAKER = re.compile(r'^(\s*)([^":]+?)((?: \(speech bubble\))?(?: \[[^\]]*\])?): "')
+    LINKS = re.compile(r'goes to part (\S+)|(?:runs check |runs |run by )?([A-Za-z0-9_]+<[A-Za-z0-9_]+>)')
 
     def fill_langs(self):
         if not ootdialog.available(): return
@@ -711,15 +736,97 @@ class DialoguePane(Explorer):
         finally:
             self.config(cursor='')
 
+    def suggest(self):
+        """Fill the list only once the tab is shown: listing characters scans every event flow (a few seconds)."""
+        if self.winfo_ismapped(): return super().suggest()
+        if not getattr(self, '_wait_map', False):
+            self._wait_map = True
+            self.bind('<Map>', lambda e: (self.unbind('<Map>'), setattr(self, '_wait_map', False), super(DialoguePane, self).suggest()))
+
+    def put(self, text):
+        super().put(text)
+        self.paint(text)
+
+    def paint(self, text):
+        """Links always; speakers, quotes, checks and actions when Colors is on."""
+        if not hasattr(self, 'color'): return
+        t, color = self.txt, self.color.get()
+        in_report = False
+        for n, line in enumerate(text.split('\n'), 1):
+            body = line.lstrip(' ')
+            ind = len(line) - len(body)
+            in_report = in_report or line.startswith('== ')
+            for m in self.LINKS.finditer(line if in_report else ''):
+                g = 1 if m.group(1) else 2
+                t.tag_add('link', '%d.%d' % (n, m.start(g)), '%d.%d' % (n, m.end(g)))
+            if in_report and body.startswith('when: part of '):
+                o = ind + len('when: part of ')
+                for m in re.finditer(r'[A-Za-z0-9_]+', line[o:].split(';')[0]):
+                    t.tag_add('link', '%d.%d' % (n, o + m.start()), '%d.%d' % (n, o + m.end()))
+            if not color: continue
+            if body.startswith('ENTRY '):
+                t.tag_add('entry', '%d.0' % n, '%d.end' % n); continue
+            if body.startswith('when: '):
+                t.tag_add('when', '%d.%d' % (n, ind), '%d.%d' % (n, ind + 5)); continue
+            m = self.SPEAKER.match(line)
+            if m and line.endswith('"'):
+                who = m.group(2)
+                q0 = m.end() - 1
+                if '_' in who:
+                    t.tag_add('label', '%d.%d' % (n, m.start(2)), '%d.%d' % (n, m.end(3)))
+                else:
+                    k = zlib.crc32(who.encode()) % len(self.SPEAKER_COLORS)
+                    t.tag_add('who%d' % k, '%d.%d' % (n, m.start(2)), '%d.%d' % (n, m.end(2)))
+                    if m.group(3): t.tag_add('label', '%d.%d' % (n, m.start(3)), '%d.%d' % (n, m.end(3)))
+                t.tag_add('quote', '%d.%d' % (n, q0), '%d.end' % n)
+            elif body.startswith('answers: '):
+                t.tag_add('answer', '%d.%d' % (n, ind + 9), '%d.end' % n)
+            elif body.startswith('if Link answers '):
+                t.tag_add('cond', '%d.%d' % (n, ind), '%d.%d' % (n, ind + 16))
+                t.tag_add('answer', '%d.%d' % (n, ind + 16), '%d.end' % n)
+            elif re.match(r'(if |otherwise:|random pick |result \d)', body):
+                t.tag_add('cond', '%d.%d' % (n, ind), '%d.end' % n)
+            elif body.startswith('> '):
+                t.tag_add('act', '%d.%d' % (n, ind), '%d.end' % n)
+
+    def jump(self, entry, near='1.0'):
+        """Scroll to ENTRY <entry>, preferring the one in the same section as near."""
+        t = self.txt
+        sec = t.search(r'^== ', near + ' lineend', backwards=True, regexp=True) or '1.0'
+        pat = r'^ *ENTRY %s$' % re.escape(entry)
+        nxt = t.search(r'^== ', sec + ' +1l', regexp=True, stopindex='end')
+        idx = t.search(pat, sec, regexp=True, stopindex=nxt or 'end') or t.search(pat, '1.0', regexp=True, stopindex='end')
+        if not idx: return False
+        t.yview(idx)
+        t.tag_remove('found_cur', '1.0', 'end'); t.tag_add('found_cur', idx + ' linestart', idx + ' lineend')
+        return True
+
     def follow(self, e):
         idx = self.txt.index('@%d,%d' % (e.x, e.y))
         line = self.txt.get(idx + ' linestart', idx + ' lineend')
         col = int(idx.split('.')[1])
+        for m in self.LINKS.finditer(line if 'link' in self.txt.tag_names(idx) else ''):
+            if not m.start() <= col <= m.end(): continue
+            if m.group(1): self.jump(m.group(1), idx)
+            else:
+                f, en = m.group(2)[:-1].split('<')
+                if f not in ootdialog.dialogue_flows():
+                    self.app.explore(f); return 'break'
+                here = self.txt.get(self.txt.search(r'^== ', idx + ' lineend', backwards=True, regexp=True) or '1.0', '1.0 lineend')
+                if not (re.search(r'\b%s\b' % re.escape(f), here) and self.jump(en, idx)):
+                    self.show(f)
+                    if not self.jump(en): self.back(); self.app.explore(f)
+            return 'break'
+        m = self.SPEAKER.match(line)
+        if m and m.start(2) <= col <= m.end(2) and m.group(2) in ootdialog.characters():
+            self.show(m.group(2)); return 'break'
         for m in re.finditer(r'[A-Za-z_][A-Za-z0-9_.]*', line):
             if m.start() <= col <= m.end():
                 w = m.group(0).rstrip('.')
-                if w in ootdialog.characters() or w in ootdialog.flow_files(): self.show(w)
-                elif '_' in w or w.startswith('Step'): self.app.explore(w)
+                if line.lstrip().startswith('when: part of ') and w in [x.strip() for x in line.split('part of ', 1)[1].split(';')[0].split(',')]:
+                    self.jump(w, idx)
+                elif w in ootdialog.characters() or w in ootdialog.dialogue_flows(): self.show(w)
+                elif '_' in w or w.startswith('Step') or w in ootdialog.flow_files(): self.app.explore(w)
                 break
         return 'break'
 

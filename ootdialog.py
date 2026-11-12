@@ -8,7 +8,7 @@ import evfl
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INFO = os.path.join(HERE, 'data_info.json')
-KINDS = ('Characters', 'Flows')
+KINDS = ('Characters', 'Event flows')
 LANG_NAMES = {'USen': 'English (US)', 'EUen': 'English (EU)', 'USes': 'Spanish (Latin America)', 'EUes': 'Spanish (Spain)',
               'USfr': 'French (Canada)', 'EUfr': 'French (France)', 'EUde': 'German', 'EUit': 'Italian', 'EUnl': 'Dutch',
               'EUpl': 'Polish', 'EUru': 'Russian', 'USpt': 'Portuguese (Brazil)', 'JPja': 'Japanese',
@@ -186,28 +186,126 @@ def flow(name):
     return _c['flow'][name]
 
 
+ACTOR_RE = re.compile(rb'(?<![A-Za-z0-9_.])((?:Dm_)?(?:Npc|NPC)_[A-Za-z0-9_]+|Animal_[A-Za-z_]+|Enemy_Scrub_[A-Za-z_]+'
+                      rb'|Obj_Spirit_[A-Za-z_]+|Obj_GossipStone[A-Za-z0-9_]*|Land_Kokiri_DekuTree_A_01)')
+
+
+def _camel(s):
+    return re.sub(r'([a-z])([A-Z])', r'\1 \2', s)
+
+
+def _base_lang():
+    return 'USen' if 'USen' in langs() else langs()[0]
+
+
+def _game_names():
+    """Actor label -> (name, race) from the game's own name table (ActorMsg/Npc), names made unique per race."""
+    if 'gnames' not in _c:
+        m = msbt(_base_lang(), 'ActorMsg/Npc')
+        raw = {}
+        for lab, t in m.items():
+            if not lab.endswith('_Name'): continue
+            parts = lab[:-5].split('_')
+            race = next((p for p in parts if p in RACES), None)
+            raw[lab[:-5]] = (clean(t), race)
+        races = {}
+        for n, r in raw.values(): races.setdefault(n, set()).add(r)
+        _c['gnames'] = {a: (n + (' (%s)' % r if len(races[n]) > 1 and r else ''), r) for a, (n, r) in raw.items()}
+    return _c['gnames']
+
+
 def character(actor):
-    """Character name from an actor or file name: Npc_Kokiri_Saria_Child -> Saria; None for unnamed NPCs."""
-    m = re.match(r'(?:Dm_)?(?:Npc|NPC)_(?:(?:%s)_)?([A-Z][A-Za-z]+)(?![A-Za-z])' % '|'.join(RACES), actor)
-    if m and m.group(1) not in NOT_NAMES + RACES: return m.group(1)
-    return None
+    """Display name for an actor or file name, from the game's name table when it has one:
+    Npc_Hylia_012_Adult -> Master Craftsman, Npc_Kokiri_Saria_Voice -> Saria, Npc_Kokiri_006_Child -> Kokiri #006.
+    None for things that are not characters (cutscenes, objects, shared flows)."""
+    return _named(actor)[0]
+
+
+def _named(actor):
+    """(name, sure): sure = from the game's name table or a numbered NPC id, not guessed from the spelling."""
+    cache = _c.setdefault('who', {})
+    if actor not in cache: cache[actor] = _resolve(actor)
+    return cache[actor]
+
+
+def _resolve(actor):
+    g = _game_names()
+    a = actor.replace('Invisible_', '')
+    if a.startswith('Dm_Npc_') and a not in g: a = a[3:]
+    if a in g: return g[a][0], True
+    if '_' not in a:
+        hits = {n for lab, (n, _) in g.items() if a in lab.split('_')}
+        if len(hits) == 1: return hits.pop(), True
+    parts = a.split('_')
+    for k in range(len(parts), 1, -1):
+        pre = '_'.join(parts[:k])
+        hits = {n for lab, (n, _) in g.items() if lab == pre or lab.startswith(pre + '_') or lab == 'Dm_' + pre}
+        if len(hits) == 1: return hits.pop(), True
+        if hits: break
+    m = re.match(r'(?:NPC|Npc)_(%s)_(\d{3})(?:_|$)' % '|'.join(RACES), a)
+    if m: return '%s #%s' % m.groups(), True
+    m = re.match(r'(?:Npc|NPC)_(?:(?:%s)_)?([A-Z][A-Za-z]+)(?![A-Za-z])' % '|'.join(RACES), a)
+    if m and m.group(1) not in NOT_NAMES + RACES + ('Invisible', 'Scrub'): return _camel(m.group(1)), False
+    m = re.match(r'Animal_([A-Z][a-z]+)', a)
+    if m: return m.group(1), False
+    return None, False
 
 
 def stems():
     """Message file stems in EventFlowMsg (same names as their event flows)."""
     if 'stems' not in _c:
-        _c['stems'] = sorted(k[13:-5] for k in archive('USen' if 'USen' in langs() else langs()[0])
+        _c['stems'] = sorted(k[13:-5] for k in archive(_base_lang())
                              if k.startswith('EventFlowMsg/') and k.endswith('.msbt'))
     return _c['stems']
 
 
+def _scan():
+    """flow -> (actor names in it, has talk lines), from one pass over the raw flow files (no parsing)."""
+    if 'scan' not in _c:
+        out = {}
+        for n, p in flow_files().items():
+            d = _raw(p)
+            out[n] = ({m.decode() for m in ACTOR_RE.findall(d)}, b'MessageId' in d or b'MessageID' in d)
+        _c['scan'] = out
+    return _c['scan']
+
+
+def actors_of(who):
+    """Every actor or file name that resolves to this character."""
+    if 'groups' not in _c:
+        files = set(stems()) | set(flow_files())
+        names = files | set(_game_names())
+        for acts, _ in _scan().values(): names |= acts
+        groups = {}
+        for n in names:
+            c, sure = _named(n)
+            if c and (sure or n in files or re.match(r'(Npc|NPC)_(Invisible_.+|.+_Voice)$', n)):
+                groups.setdefault(c, set()).add(n)
+        _c['groups'] = groups
+    return _c['groups'].get(who, set())
+
+
 def characters():
-    return sorted({c for c in (character(s) for s in set(stems()) | set(flow_files())) if c})
+    """Characters with lines: an own message file, or named in a flow that has talk lines."""
+    if 'chars' not in _c:
+        actors_of('')
+        talky = set(stems())
+        for acts, msg in _scan().values():
+            if msg: talky |= acts
+        _c['chars'] = sorted(c for c, acts in _c['groups'].items() if acts & talky)
+    return _c['chars']
+
+
+def dialogue_flows():
+    """Event flows that contain talk lines, plus message files with no flow of their own."""
+    if 'dflows' not in _c:
+        _c['dflows'] = sorted({n for n, (_, msg) in _scan().items() if msg} | set(stems()))
+    return _c['dflows']
 
 
 def search(q, kind='Characters'):
     words = q.lower().split()
-    pool = characters() if kind == 'Characters' else sorted(set(stems()) | set(flow_files()))
+    pool = characters() if kind == 'Characters' else dialogue_flows()
     return [n for n in pool if all(w in n.lower() for w in words)]
 
 
@@ -215,6 +313,7 @@ def speaker(actor, flow_name):
     if actor in ('Npc_EventStarter',): actor = flow_name
     if actor == 'SystemTextNPC': return 'System text'
     if actor == 'GameSystemActor': return 'System'
+    if actor == 'VoicePlayActor': return 'Voice'
     c = character(actor)
     if c: return c
     m = re.match(r'(?:Dm_)?(?:Npc|NPC)_(.+)', actor)
@@ -253,6 +352,36 @@ def _choices(lang, msgid, params):
         t = text(lang, '%s:%04d' % (f, int(lab))) if str(lab).isdigit() else None
         out.append(t or '#%s' % lab)
     return out
+
+
+def _asked(ch, i, lang):
+    """Answers of the question(s) a TalkChoice switch reads: walks back to the nearest talk lines before it.
+    Several questions with different answers are joined per position ("Yes / Sure")."""
+    ev = ch['events']
+    preds = ch.get('_preds')
+    if preds is None:
+        preds = {}
+        for k, e in enumerate(ev):
+            nx = []
+            if e['type'] in (evfl.ACTION, evfl.SUBFLOW, evfl.JOIN): nx = [e['next']]
+            elif e['type'] in (evfl.SWITCH, evfl.CALLSWITCH): nx = [t for _, t in e['cases']]
+            elif e['type'] == evfl.FORK: nx = [e['join']]
+            for t in nx: preds.setdefault(t, []).append(k)
+        ch['_preds'] = preds
+    lists, seen, todo = [], {i}, list(preds.get(i, []))
+    while todo:
+        k = todo.pop()
+        if k in seen: continue
+        seen.add(k)
+        e = ev[k]
+        mid = next((e['params'][x] for x in MSG_KEYS if e['params'].get(x)), None) if e['type'] == evfl.ACTION else None
+        if mid:
+            c = _choices(lang, mid, e['params'])
+            if c and c not in lists: lists.append(c)
+            continue
+        todo += preds.get(k, [])
+    n = max((len(c) for c in lists), default=0)
+    return [' / '.join(dict.fromkeys(c[j] for c in lists if j < len(c))) for j in range(n)]
 
 
 SLOTS = {0: 'a sword', 4: 'a shield'}
@@ -332,7 +461,8 @@ def render_entry(ch, start, lang, said, parts=(), inline=(), skip=(), ids=False)
                 for v, b in branches:
                     if yn and not b and len(branches) == 2: continue
                     if choice:
-                        head = 'if Link answers "%s":' % (last_choices[v] if v < len(last_choices) else '#%d' % (v + 1))
+                        ans = _asked(ch, i, lang) or last_choices
+                        head = 'if Link answers "%s":' % (ans[v] if v < len(ans) else 'answer %d' % (v + 1))
                     elif yn:
                         head = 'otherwise:' if shown else 'if %s:' % (q if v == 0 else neg)
                     elif 'Random' in e['call']:
@@ -450,7 +580,7 @@ def flow_report(name, lang, who=None, ids=False):
         order = sorted(useful, key=lambda en: (bool(callers.get(en)), list(ch['entries']).index(en)))
         for en in order:
             body, s = rendered[en]
-            if not own and not any(re.match(r'\s*%s( \[[^]]*\])?: "' % re.escape(who), l) for l in body): continue
+            if not own and not any(re.match(r'\s*%s( \(speech bubble\))?( \[[^]]*\])?: "' % re.escape(who), l) for l in body): continue
             trig = entry_trigger(en, callers.get(en, []), name)
             said |= s
             out.append('  ENTRY %s' % en)
@@ -494,12 +624,16 @@ def report(q, lang='USen', ids=False):
     if q in flow_files() or q in stems():
         out, said = flow_report(q, lang, ids=ids)
         rest = other_lines(q, lang, said, character(q) is not None)
-        return '\n'.join(_section('FLOW ' + q, out) + _section('LINES NOT IN THE FLOW', rest)) or 'No dialogue found.'
+        body = _section('EVENT FLOW ' + q, out) + _section('LINES NOT IN THE FLOW', rest)
+        if body: return '\n'.join(LEGEND + body)
+        return ('No dialogue in %s.\n\nThis event flow only runs actions: camera, animation, sound, flags, items or scene '
+                'changes. Cutscene text that is timed by the cutscene itself is not in event flows.\n'
+                'Double-click the name to see what it sets and checks in Triggers & events.' % q)
     who = q
-    tok = who.encode()
+    acts = actors_of(who)
     files = flow_files()
-    owned = [n for n in sorted(set(files) | set(stems())) if character(n) == who]
-    hits = [n for n, p in sorted(files.items()) if n not in owned and tok in _raw(p)]
+    owned = sorted(n for n in set(files) | set(stems()) if n in acts)
+    hits = sorted(n for n, (a, msg) in _scan().items() if msg and n not in owned and a & acts)
     out = []
     for n in owned + hits:
         body, said = flow_report(n, lang, who, ids) if n in files else ([], set())
@@ -507,11 +641,20 @@ def report(q, lang='USen', ids=False):
         if body or rest:
             out += _section('%s  (%s)' % (n, 'their own flow' if n in owned else 'they speak here'), body + (
                 ['  LINES NOT IN THE FLOW:'] + ['  ' + l for l in rest] if rest else []))
-    if not out: return 'No dialogue found for %s.' % who
-    head = ['%s: every dialogue line found in event flows and message files (%s).' % (who, LANG_NAMES.get(lang, lang)),
-            '"when" = what starts the entry; indented "if" lines = the checks before a line; "> sets ..." = flags it changes.',
-            'Double-click a flag name to open it in Triggers & events.', '']
-    return '\n'.join(head + out)
+    if not out: return ('No dialogue found for %s.\nTheir lines may be in cutscenes that name no speaker; '
+                        'look through the Dm_ event flows under Show: Event flows.' % who)
+    head = ['%s: every dialogue line found in event flows and message files (%s).' % (who, LANG_NAMES.get(lang, lang))]
+    return '\n'.join(head + LEGEND + out)
+
+
+LEGEND = [
+    'An event flow is the game\'s script for one character, cutscene or event. Each ENTRY is one way into it.',
+    '  when: what starts the entry.   if / otherwise: checks the game makes before a line.',
+    '  answers: the choices shown to Link; "if Link answers" is what follows each one.',
+    '  random pick: one of these is picked at random.   > sets: a flag, story step or item it changes.',
+    '  > goes to part X: continues with ENTRY X of the same flow, listed once on its own because several entries share it.',
+    '  > runs Flow<Entry>: continues in another event flow.   Double-click either to jump there; Back returns.',
+    '  LINES NOT IN THE FLOW: lines the game code picks itself (walking near, songs, masks, attacks).', '']
 
 
 def _section(title, lines):
