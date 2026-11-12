@@ -578,13 +578,17 @@ def flow_report(name, lang, who=None, ids=False):
             useful = {en for en, (b, s) in rendered.items() if any(text(lang, m) is not None for m in s)}
             skip = parts - useful
         order = sorted(useful, key=lambda en: (bool(callers.get(en)), list(ch['entries']).index(en)))
+        same = {}  # entries that start at the same event are one conversation under several names
+        for en in order: same.setdefault(ch['entries'][en], []).append(en)
         for en in order:
+            names = same[ch['entries'][en]]
+            if en != names[0]: continue
             body, s = rendered[en]
             if not own and not any(re.match(r'\s*%s( \(speech bubble\))?( \[[^]]*\])?: "' % re.escape(who), l) for l in body): continue
-            trig = entry_trigger(en, callers.get(en, []), name)
             said |= s
-            out.append('  ENTRY %s' % en)
-            out.append('     when: %s' % trig)
+            out += ['  ENTRY %s' % n for n in names]
+            for k, n in enumerate(names):
+                out.append('     %s: %s' % ('when' if not k else 'or when', entry_trigger(n, callers.get(n, []), name)))
             out += ['     ' + l for l in body]
             out.append('')
     return out, said

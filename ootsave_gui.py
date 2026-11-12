@@ -759,15 +759,16 @@ class DialoguePane(Explorer):
             for m in self.LINKS.finditer(line if in_report else ''):
                 g = 1 if m.group(1) else 2
                 t.tag_add('link', '%d.%d' % (n, m.start(g)), '%d.%d' % (n, m.end(g)))
-            if in_report and body.startswith('when: part of '):
-                o = ind + len('when: part of ')
+            w0 = 3 if body.startswith('or when: ') else 0
+            if in_report and body[w0:].startswith('when: part of '):
+                o = ind + w0 + len('when: part of ')
                 for m in re.finditer(r'[A-Za-z0-9_]+', line[o:].split(';')[0]):
                     t.tag_add('link', '%d.%d' % (n, o + m.start()), '%d.%d' % (n, o + m.end()))
             if not color: continue
             if body.startswith('ENTRY '):
                 t.tag_add('entry', '%d.0' % n, '%d.end' % n); continue
-            if body.startswith('when: '):
-                t.tag_add('when', '%d.%d' % (n, ind), '%d.%d' % (n, ind + 5)); continue
+            if body[w0:].startswith('when: '):
+                t.tag_add('when', '%d.%d' % (n, ind), '%d.%d' % (n, ind + w0 + 5)); continue
             m = self.SPEAKER.match(line)
             if m and line.endswith('"'):
                 who = m.group(2)
@@ -823,7 +824,7 @@ class DialoguePane(Explorer):
         for m in re.finditer(r'[A-Za-z_][A-Za-z0-9_.]*', line):
             if m.start() <= col <= m.end():
                 w = m.group(0).rstrip('.')
-                if line.lstrip().startswith('when: part of ') and w in [x.strip() for x in line.split('part of ', 1)[1].split(';')[0].split(',')]:
+                if re.match(r'(or )?when: part of ', line.lstrip()) and w in [x.strip() for x in line.split('part of ', 1)[1].split(';')[0].split(',')]:
                     self.jump(w, idx)
                 elif w in ootdialog.characters() or w in ootdialog.dialogue_flows(): self.show(w)
                 elif '_' in w or w.startswith('Step') or w in ootdialog.flow_files(): self.app.explore(w)
