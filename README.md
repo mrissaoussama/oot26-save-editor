@@ -17,6 +17,10 @@ With reference data built from a romfs dump:
 - Spawn points for every map.
 - Drops: what drops an item, where, from which drop table and under which conditions.
 
+Read directly from the romfs (no build step, loaded when opened):
+
+- Dialogue: every line a character says, in any game language, with what starts the conversation, the checks before each line, the player's answers and the flags it changes.
+
 ## Requirements
 
 Python 3.10+ with Tkinter.

@@ -34,6 +34,7 @@ def main():
         args = [sys.executable, os.path.join(here, step)] + ([] if step == 'build_item_events.py' else [romfs])
         if subprocess.call(args) != 0: sys.exit('%s failed' % step)
     info = game_info(romfs)
+    info['romfs'] = os.path.abspath(romfs)
     info['built'] = datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
     json.dump(info, open(os.path.join(HERE, 'data_info.json'), 'w', encoding='utf8'), indent=1)
     print('game version:', info.get('game_version', 'unknown'), flush=True)

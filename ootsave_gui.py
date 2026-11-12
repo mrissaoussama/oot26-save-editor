@@ -15,6 +15,7 @@ import webbrowser
 import ootrefs
 import ootstats
 import ootdrops
+import ootdialog
 
 APP_NAME = 'OoT26 Save Editor'
 APP_VERSION = '1.0.0'
@@ -43,6 +44,17 @@ def drops_intro():
             'Chance = share of one roll. "Low-resource boost" raises a chance when Link is low on that item.\n'
             'Arrows / Deku Seeds: the same drop gives arrows as adult and seeds as child.\n'
             'Chest flags (IsTreasureBoxOpen.<id>) can be edited in the Chests tab.')
+
+
+def dialogue_intro():
+    if not ootdialog.available(): return 'Romfs folder not set. Use "Set romfs folder…" above.'
+    return ('Every line a character says, read from the game files when you open it (message files load per language).\n\n'
+            'Show: Characters = named characters (e.g. Saria); Flows = one event flow or cutscene by file name.\n'
+            'Language: the text language. Message ids: show the message label next to each line.\n\n'
+            'Each ENTRY is one way the conversation starts ("when"). Indented "if" lines are the checks the game makes\n'
+            'before a line, "if Link answers" follows a choice, "random pick" lines are chosen at random,\n'
+            'and "> sets ..." lines are the flags the conversation changes. Double-click a flag to open it in\n'
+            'Triggers & events. LINES NOT IN THE FLOW are said by game code (near Link, songs, masks, attacks).')
 
 
 def data_info():
@@ -653,6 +665,65 @@ class Explorer(ttk.Frame):
                 self.show(w); return 'break'
         return 'break'
 
+class DialoguePane(Explorer):
+    """Explorer over ootdialog: language picker, message ids, romfs folder picker; flags open in Triggers & events."""
+    def __init__(self, master, app):
+        super().__init__(master, app, src=ootdialog, kind='Characters', raw_text='Message ids', intro=dialogue_intro)
+        for w in self.buildbar.winfo_children(): w.destroy()
+        ttk.Label(self.buildbar, text='Romfs folder not set.', foreground='#a33').pack(side='left', padx=(4, 8))
+        ttk.Button(self.buildbar, text='Set romfs folder…', command=self.pick_romfs).pack(side='left')
+        bar = self.winfo_children()[0]
+        chk = next(w for w in bar.winfo_children() if isinstance(w, ttk.Checkbutton))
+        ttk.Label(bar, text='Language').pack(side='left', padx=(8, 2), before=chk)
+        self.lang = tk.StringVar(value='English (US)')
+        self.langbox = ttk.Combobox(bar, textvariable=self.lang, state='readonly', width=22)
+        self.langbox.pack(side='left', before=chk)
+        self.langbox.bind('<<ComboboxSelected>>', lambda e: self.history and self.show(self.history[-1], push=False))
+        self.fill_langs()
+
+    def fill_langs(self):
+        if not ootdialog.available(): return
+        names = [ootdialog.LANG_NAMES.get(c, c) for c in ootdialog.langs()]
+        self.langbox.config(values=names)
+        if self.lang.get() not in names and names: self.lang.set(names[0])
+
+    def lang_code(self):
+        return next((c for c, n in ootdialog.LANG_NAMES.items() if n == self.lang.get()), self.lang.get())
+
+    def pick_romfs(self):
+        romfs = filedialog.askdirectory(title='Select the romfs folder of the game dump', mustexist=True)
+        if not romfs: return
+        if not os.path.isdir(os.path.join(romfs, 'Mals')):
+            messagebox.showerror('Dialogue', 'Not a romfs folder (no Mals folder in it):\n%s' % romfs)
+            return
+        ootdialog.set_romfs(romfs)
+        self.fill_langs(); self.welcome()
+
+    def show(self, q, keep_query=False, push=True):
+        q = q.strip()
+        if not q: return
+        if not ootdialog.available(): return self.welcome()
+        if push and (not self.history or self.history[-1] != q): self.history.append(q)
+        if not keep_query: self.q.set(q)
+        self.config(cursor='watch'); self.update_idletasks()
+        try:
+            self.put(ootdialog.report(q, self.lang_code(), ids=self.raw.get()))
+        finally:
+            self.config(cursor='')
+
+    def follow(self, e):
+        idx = self.txt.index('@%d,%d' % (e.x, e.y))
+        line = self.txt.get(idx + ' linestart', idx + ' lineend')
+        col = int(idx.split('.')[1])
+        for m in re.finditer(r'[A-Za-z_][A-Za-z0-9_.]*', line):
+            if m.start() <= col <= m.end():
+                w = m.group(0).rstrip('.')
+                if w in ootdialog.characters() or w in ootdialog.flow_files(): self.show(w)
+                elif '_' in w or w.startswith('Step'): self.app.explore(w)
+                break
+        return 'break'
+
+
 class ComparePane(ttk.Frame):
     def __init__(self, master, app):
         super().__init__(master)
@@ -942,6 +1013,7 @@ class App(tk.Tk):
         self.nb.add(self.stats, text='Enemies & Link stats')
         self.drops = Explorer(self.nb, self, src=ootdrops, kind='Items', raw_text='Raw data', intro=drops_intro)
         self.nb.add(self.drops, text='Drops')
+        self.dialogue = DialoguePane(self.nb, self); self.nb.add(self.dialogue, text='Dialogue')
         self.protocol('WM_DELETE_WINDOW', self.quit_app)
         self.bind('<Control-s>', lambda e: self.write()); self.bind('<Control-o>', lambda e: self.open())
         self.bind('<Control-f>', self.find)
@@ -1009,6 +1081,7 @@ class App(tk.Tk):
         self.explorer.welcome()
         self.stats.welcome()
         self.drops.welcome()
+        ootdialog.reset(); self.dialogue.fill_langs(); self.dialogue.welcome()
         self.spawn.reload()
 
     def find(self, e=None):
