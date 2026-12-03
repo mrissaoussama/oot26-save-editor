@@ -1,4 +1,4 @@
 Pillow
 zstandard
-ainb
+ainb==0.2.17
 lz4
