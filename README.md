@@ -50,3 +50,10 @@ Optional. Built from your own romfs dump with **Build reference data…** in the
 ```
 python tools/build_all.py <romfs folder>
 ```
+
+Custom damage rules (`damage_ext.json`, shown in enemy stats) come from the game executable instead, game
+version 1.0 only. Needs `pip install capstone` and `actor_stats.json` built first:
+
+```
+python tools/build_damage_ext.py <exefs/main>
+```

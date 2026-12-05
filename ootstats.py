@@ -1,4 +1,4 @@
-"""Readable enemy / Link / weapon stats from actor_stats.json."""
+"""Readable enemy / Link / weapon stats from actor_stats.json (see build_actor_stats.py)."""
 import json, math, os, re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -12,6 +12,13 @@ def data():
         p = os.path.join(HERE, 'actor_stats.json')
         _cache['a'] = json.load(open(p, encoding='utf8')) if os.path.exists(p) else {}
     return _cache['a']
+
+
+def player_defaults():
+    if 'pd' not in _cache:
+        p = os.path.join(HERE, 'player_param_defaults.json')
+        _cache['pd'] = json.load(open(p, encoding='utf8')).get('params', {}) if os.path.exists(p) else {}
+    return _cache['pd']
 
 
 def available():
@@ -90,7 +97,7 @@ _CATCH = None
 
 
 def catchable():
-    """{actor: reason} from catchable.json; empty if not built."""
+    """{actor: reason} from catchable.json (build_catchable.py); empty if not built."""
     global _CATCH
     if _CATCH is None:
         try: _CATCH = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'catchable.json'), encoding='utf8'))
@@ -102,6 +109,42 @@ def damage_rates(files):
     dp = next((f for k, f in files.items() if k.startswith('Life/DamageParameters/')), {})
     rates = {k.split('DamageRates.', 1)[1]: v for k, v in dp.items() if '.DamageRates.' in k}
     return rates, dp
+
+
+_EXT = None
+
+
+def damage_ext():
+    """{extension type name: info} from damage_ext.json (build_damage_ext.py); empty if not built."""
+    global _EXT
+    if _EXT is None:
+        try: _EXT = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'damage_ext.json'), encoding='utf8'))
+        except (OSError, ValueError): _EXT = {}
+    return _EXT
+
+
+def damage_ext_lines(ext, files=None):
+    """The game code rule (DamageCalculatorExtensionType) that can change damage after the multipliers above."""
+    if ext in (None, 'None'): return []
+    name = ext if isinstance(ext, str) else '#%d' % ext
+    e = damage_ext().get(name, {})
+    out = ['  CUSTOM DAMAGE RULE in game code: "%s" (runs after the multipliers, can change or cancel damage)' % name]
+    if e.get('notes'): out += ['    ' + n for n in e['notes']]
+    elif e.get('filter'):
+        hints = e.get('reads', []) + e.get('param_fields', [])
+        out.append('    not worked out yet' + ('; code reads: ' + ', '.join(hints) if hints else ''))
+    elif e:
+        out.append('    does not change incoming damage')
+    vals = []
+    for pf in e.get('param_fields', []):   # e.g. MoblinParam.GuardAngle -> this actor's value
+        if '.' not in pf: continue
+        struct, field = pf.split('.', 1)
+        for k, f in (files or {}).items():
+            if '/%s/' % struct in k and field in f:
+                v = '%s = %s' % (pf, num(f[field]))
+                if v not in vals: vals.append(v)
+    if vals: out.append("    this actor's values: " + ', '.join(vals))
+    return out
 
 
 def enemy(name, files):
@@ -126,7 +169,12 @@ def enemy(name, files):
         if norm: out.append('  normal (x1): ' + ', '.join(norm))
         flags = [k.split('.')[-1] for k, v in dp.items() if v is True and k.split('.')[-1].startswith(('IsHeadshotOnly', 'IsForbidInstaKill', 'OnlyAffected'))]
         if flags: out.append('  special: ' + ', '.join(flags))
+        if 'Bottle' in rates:
+            out.append('  note: a bottle swing has BaseAttack 0, so "Bottle" never does damage; catching is separate (below)')
+        out += damage_ext_lines(dp.get('DamageCalculatorExtensionType'), files)
         out.append('')
+    # Bottle catching is not a damage type: catchable actors have a capture life component (CaptureCommon /
+    # Life_CaptureActorCommon), as butterflies, bugs, fish, fairies, poes and blue fire do.
     why = catchable().get(name)
     if why is None and any(isinstance(v, str) and 'CaptureActorCommon' in v
                            for k, f in files.items() if k.startswith('Component/LifeParam/') for v in f.values()):
@@ -151,8 +199,14 @@ def link(name, files):
         out.append('HEALTH: starts with %s life = %s (%d life = 1 heart here; the save stores PlayerStatus.Life / '
                    'MaxLife in 1/16 hearts, so 16 there = 1 heart)' % (life, hearts(life), PER_HEART))
         out.append('')
-    gp = next((f for k, f in files.items() if k.startswith('Player/PlayerGameParam/')), {})
-    groups = [('JUMP / CLIMB (metres)', r'^(Jump|StartJump|BackFlip|SideStep|BackStep|FrontStep|StepJump|Cliff|Clamber|StartClamber|PlayerStepHeight|PlayerHeight|PlayerCrouchHeight)'),
+    romfs = next((f for k, f in files.items() if k.startswith('Player/PlayerGameParam/')), {})
+    exe = player_defaults()
+    gp = dict(exe)
+    gp.update(romfs)
+    out.append('PLAYER PARAMETERS: from romfs PlayerGameParam; * = not in romfs, default built into the game code')
+    out.append('')
+    groups = [('HOVER BOOTS', r'^(HoverBoots|HoverStep|RollingMaxSpeedHover|LockOnRollingMaxSpeedHover)'),
+              ('JUMP / CLIMB (metres)',r'^(Jump|StartJump|BackFlip|SideStep|BackStep|FrontStep|StepJump|Cliff|Clamber|StartClamber|PlayerStepHeight|PlayerHeight|PlayerCrouchHeight)'),
               ('MOVEMENT SPEED (m/s; no walk/run speed found in the params, probably animation-driven)',
                r'^(?!Guard|MoveShield|Climb|Spider|Medium|ShotInAir|Swim|Cucco).*(Speed(Mps)?|SpeedHeavy|SpeedScale)$'),
               ('SWIMMING', r'^Swim'),
@@ -164,7 +218,12 @@ def link(name, files):
         if not ks: continue
         used.update(ks)
         out.append(title + ':')
-        out += ['  %-38s %s' % (k, num(gp[k])) for k in ks]
+        out += ['  %-38s %s%s' % (k, num(gp[k]), '' if k in romfs else ' *') for k in ks]
+        out.append('')
+    rest = [k for k in sorted(exe) if k not in romfs and k not in used]
+    if rest:
+        out.append('OTHER BUILT-IN DEFAULTS (not in romfs):')
+        out += ['  %-38s %s *' % (k, num(exe[k])) for k in rest]
         out.append('')
     bh = next((f for k, f in files.items() if 'BottleHeal' in k), {})
     if bh:

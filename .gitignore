@@ -16,3 +16,5 @@ catchable.json
 drops.json
 ITEM_EVENTS.md
 data_info.json
+damage_ext.json
+player_param_defaults.json
